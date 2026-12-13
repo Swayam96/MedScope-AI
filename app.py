@@ -1,5 +1,8 @@
 from flask import Flask, render_template, jsonify, request, send_from_directory
 from dotenv import load_dotenv
+from groq import Groq
+from pinecone import Pinecone
+from src.helper import download_hugging_face_embeddings
 from src.prompt import *
 import os
 import threading
@@ -53,51 +56,71 @@ _init_lock = threading.Lock()
 _embeddings = None
 _pinecone_index = None
 _groq_client = None
+_warmup_state = {
+    "stage": "idle",
+    "error": None,
+    "timings_ms": {},
+}
 
 
 def _ensure_clients():
-    """Lazily initialize ONNX embedder, Pinecone Index, and Groq client with keep-alive."""
+    """Initialize ONNX embedder, Pinecone Index, and Groq client cleanly without import-lock races."""
     global _embeddings, _pinecone_index, _groq_client
     if _embeddings is not None and _pinecone_index is not None and _groq_client is not None:
         return _embeddings, _pinecone_index, _groq_client
+
     with _init_lock:
-        if _embeddings is None:
-            from src.helper import download_hugging_face_embeddings
+        if _embeddings is not None and _pinecone_index is not None and _groq_client is not None:
+            return _embeddings, _pinecone_index, _groq_client
 
-            emb = download_hugging_face_embeddings()
-            warmup_vec = emb.embed_query("warmup")
-        else:
-            emb = _embeddings
-            warmup_vec = None
+        try:
+            if _embeddings is None:
+                _warmup_state["stage"] = "loading_onnx"
+                t0 = time.perf_counter()
+                emb = download_hugging_face_embeddings()
+                warmup_vec = emb.embed_query("warmup")
+                _warmup_state["timings_ms"]["onnx_load"] = round((time.perf_counter() - t0) * 1000)
+                _embeddings = emb
+            else:
+                warmup_vec = None
 
-        if _pinecone_index is None:
-            from pinecone import Pinecone
+            if _pinecone_index is None:
+                _warmup_state["stage"] = "connecting_pinecone"
+                t1 = time.perf_counter()
+                pc = Pinecone(api_key=os.environ.get("PINECONE_API_KEY"))
+                idx = pc.Index(index_name)
+                if warmup_vec is not None:
+                    idx.query(vector=warmup_vec, top_k=1, include_metadata=False)
+                _warmup_state["timings_ms"]["pinecone_init"] = round((time.perf_counter() - t1) * 1000)
+                _pinecone_index = idx
 
-            pc = Pinecone(api_key=os.environ.get("PINECONE_API_KEY"))
-            idx = pc.Index(index_name)
-            if warmup_vec is not None:
-                # Warm DNS + TLS connection pool to Pinecone
-                idx.query(vector=warmup_vec, top_k=1, include_metadata=False)
-            _pinecone_index = idx
+            if _groq_client is None:
+                _warmup_state["stage"] = "connecting_groq"
+                _groq_client = Groq(
+                    api_key=os.environ.get("GROQ_API_KEY"),
+                    timeout=25.0,
+                )
 
-        if _groq_client is None:
-            from groq import Groq
+            _warmup_state["stage"] = "ready"
+            _warmup_state["error"] = None
+        except Exception as exc:
+            _warmup_state["stage"] = "error"
+            _warmup_state["error"] = str(exc)
+            raise
 
-            _groq_client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
-
-        _embeddings = emb
     return _embeddings, _pinecone_index, _groq_client
 
 
-def _background_warmup():
+def warmup_async():
+    """Start background warmup safely after worker/app import has completed."""
+    threading.Thread(target=lambda: _safe_warmup(), daemon=True).start()
+
+
+def _safe_warmup():
     try:
         _ensure_clients()
     except Exception:
         pass
-
-
-# Warm up ONNX + Pinecone + Groq asynchronously so Gunicorn/Flask binds $PORT immediately
-threading.Thread(target=_background_warmup, daemon=True).start()
 
 
 def run_rag_query(msg: str, model_name: str = DEFAULT_MODEL, top_k: int = 3):
@@ -160,7 +183,15 @@ def index():
 @app.route("/health")
 def health():
     ready = _embeddings is not None and _pinecone_index is not None and _groq_client is not None
-    return jsonify({"status": "ok", "ready": ready}), 200
+    return jsonify(
+        {
+            "status": "ok",
+            "ready": ready,
+            "stage": _warmup_state["stage"],
+            "error": _warmup_state["error"],
+            "timings_ms": _warmup_state["timings_ms"],
+        }
+    ), 200
 
 
 @app.route("/favicon.ico")
@@ -230,4 +261,5 @@ def chat():
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 8080))
     debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+    warmup_async()
     app.run(host="0.0.0.0", port=port, debug=debug)

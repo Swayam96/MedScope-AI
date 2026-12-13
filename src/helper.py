@@ -1,14 +1,19 @@
 import os
+import shutil
+import tempfile
+import urllib.request
 from typing import List
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np
 import onnxruntime as ort
-from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
+
+
+HF_BASE_URL = "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main"
+DEFAULT_CACHE_DIR = os.path.join(tempfile.gettempdir(), "medscope_minilm_onnx")
 
 
 class MiniLMOnnxEmbeddings:
@@ -16,32 +21,40 @@ class MiniLMOnnxEmbeddings:
 
     def __init__(
         self,
-        repo_id: str = "sentence-transformers/all-MiniLM-L6-v2",
         model_file: str = "onnx/model_quint8_avx2.onnx",
+        cache_dir: str = DEFAULT_CACHE_DIR,
         max_length: int = 256,
     ):
-        self.repo_id = repo_id
         self.model_file = model_file
+        self.cache_dir = cache_dir
         self.max_length = max_length
         self._tokenizer = None
         self._session = None
         self._input_names = set()
 
-    @staticmethod
-    def _download_cached(repo_id: str, filename: str) -> str:
-        try:
-            return hf_hub_download(repo_id, filename, local_files_only=True)
-        except Exception:
-            return hf_hub_download(repo_id, filename)
+    def _ensure_file(self, rel_path: str, timeout: int = 25) -> str:
+        os.makedirs(self.cache_dir, exist_ok=True)
+        local_name = os.path.basename(rel_path)
+        dest_path = os.path.join(self.cache_dir, local_name)
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+            return dest_path
+
+        url = f"{HF_BASE_URL}/{rel_path}"
+        tmp_path = f"{dest_path}.tmp.{os.getpid()}"
+        req = urllib.request.Request(url, headers={"User-Agent": "MedScope-AI/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        os.replace(tmp_path, dest_path)
+        return dest_path
 
     def _load(self):
         if self._session is not None:
             return
-        tok_path = self._download_cached(self.repo_id, "tokenizer.json")
+        tok_path = self._ensure_file("tokenizer.json")
         try:
-            model_path = self._download_cached(self.repo_id, self.model_file)
+            model_path = self._ensure_file(self.model_file)
         except Exception:
-            model_path = self._download_cached(self.repo_id, "onnx/model.onnx")
+            model_path = self._ensure_file("onnx/model.onnx")
 
         tokenizer = Tokenizer.from_file(tok_path)
         tokenizer.enable_truncation(max_length=self.max_length)
@@ -131,6 +144,4 @@ def text_split(extracted_data):
 
 # Load lightweight 384-d embeddings compatible with sentence-transformers/all-MiniLM-L6-v2
 def download_hugging_face_embeddings():
-    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     return MiniLMOnnxEmbeddings()
