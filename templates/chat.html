@@ -1,81 +1,166 @@
-<link href="//maxcdn.bootstrapcdn.com/bootstrap/4.1.1/css/bootstrap.min.css" rel="stylesheet" id="bootstrap-css">
-<script src="//maxcdn.bootstrapcdn.com/bootstrap/4.1.1/js/bootstrap.min.js"></script>
-<script src="//cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
-
 <!DOCTYPE html>
-<html>
-	<head>
-		<title>Chatbot</title>
-		<link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.1.3/css/bootstrap.min.css" integrity="sha384-MCw98/SFnGE8fJT3GXwEOngsV7Zt27NXFoaoApmYm81iuXoPkFOJwJ8ERdknLPMO" crossorigin="anonymous">
-		<link rel="stylesheet" href="https://use.fontawesome.com/releases/v5.5.0/css/all.css" integrity="sha384-B4dIYHKNBt8Bc12p+WXckhzcICo0wtJAoU8YZTY5qE0Id1GSseTk6S+L3BlXeVIU" crossorigin="anonymous">
-		<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.3.1/jquery.min.js"></script>
-		<link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='style.css')}}"/>
-	</head>
-	
-	
-	<body>
-		<div class="container-fluid h-100">
-			<div class="row justify-content-center h-100">		
-				<div class="col-md-8 col-xl-6 chat">
-					<div class="card">
-						<div class="card-header msg_head">
-							<div class="d-flex bd-highlight">
-								<div class="img_cont">
-									<img src="https://cdn-icons-png.flaticon.com/512/387/387569.png" class="rounded-circle user_img">
-									<!-- <img src="https://www.prdistribution.com/spirit/uploads/pressreleases/2019/newsreleases/d83341deb75c4c4f6b113f27b1e42cd8-chatbot-florence-already-helps-thousands-of-patients-to-remember-their-medication.png" class="rounded-circle user_img"> -->
-									<span class="online_icon"></span>
-								</div>
-								<div class="user_info">
-									<span>Mediscope AI</span>
-									<p>Ask me anything!</p>
-								</div>
-							</div>
-						</div>
-						<div id="messageFormeight" class="card-body msg_card_body">
-							
-							
-						</div>
-						<div class="card-footer">
-							<form id="messageArea" class="input-group">
-                                <input type="text" id="text" name="msg" placeholder="Type your message..." autocomplete="off" class="form-control type_msg" required/>
-								<div class="input-group-append">
-									<button type="submit" id="send" class="input-group-text send_btn"><i class="fas fa-location-arrow"></i></button>
-								</div>
-							</form>
-						</div>
-					</div>
-				</div>
-			</div>
-		</div>
-		
-		<script>
-			$(document).ready(function() {
-				$("#messageArea").on("submit", function(event) {
-					const date = new Date();
-					const hour = date.getHours();
-					const minute = date.getMinutes();
-					const str_time = hour+":"+minute;
-					var rawText = $("#text").val();
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MedScope AI — Clinical Medical Reference</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='icons/medical-logo.png') }}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <!-- Ambient Glassmorphism Backdrop -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+    <div class="grid-overlay"></div>
+  </div>
 
-					var userHtml = '<div class="d-flex justify-content-end mb-4"><div class="msg_cotainer_send">' + rawText + '<span class="msg_time_send">'+ str_time + '</span></div><div class="img_cont_msg"><img src="https://i.ibb.co/d5b84Xw/Untitled-design.png" class="rounded-circle user_img_msg"></div></div>';
-					
-					$("#text").val("");
-					$("#messageFormeight").append(userHtml);
+  <div id="mobileBackdrop" class="mobile-backdrop"></div>
 
-					$.ajax({
-						data: {
-							msg: rawText,	
-						},
-						type: "POST",
-						url: "/get",
-					}).done(function(data) {
-						var botHtml = '<div class="d-flex justify-content-start mb-4"><div class="img_cont_msg"><img src="https://cdn-icons-png.flaticon.com/512/387/387569.png" class="rounded-circle user_img_msg"></div><div class="msg_cotainer">' + data + '<span class="msg_time">' + str_time + '</span></div></div>';
-						$("#messageFormeight").append($.parseHTML(botHtml));
-					});
-					event.preventDefault();
-				});
-			});
-		</script>
-        
-    </body>
+  <div class="app-shell">
+    <!-- Left Sidebar: Consultations & Clinical Specialties -->
+    <aside id="sidebar" class="sidebar glass-panel" aria-label="Consultations and Specialties">
+      <div class="brand-header">
+        <div class="brand-identity">
+          <div class="brand-logo">
+            <img src="{{ url_for('static', filename='icons/medical-logo.png') }}" alt="MedScope AI" class="medical-icon-lg" />
+          </div>
+          <div class="brand-text">
+            <h1>MedScope AI</h1>
+            <div class="brand-sub">Medical Reference</div>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn" title="Collapse sidebar" aria-label="Collapse sidebar">
+          <img src="{{ url_for('static', filename='icons/chevron-left.png') }}" alt="" class="ui-icon" />
+        </button>
+      </div>
+
+      <button id="newChatBtn" class="primary-glass-btn">
+        <img src="{{ url_for('static', filename='icons/new-chat.png') }}" alt="" class="ui-icon-white" />
+        <span>New Consultation</span>
+      </button>
+
+      <div class="search-box">
+        <img src="{{ url_for('static', filename='icons/search.png') }}" alt="" class="ui-icon search-icon" />
+        <input id="sessionSearch" type="search" placeholder="Filter consultations..." aria-label="Filter consultations" />
+      </div>
+
+      <div class="session-list-wrap">
+        <div class="sidebar-section-label">Consultations</div>
+        <div id="sessionList" class="session-list"></div>
+      </div>
+
+      <div>
+        <div class="sidebar-section-label">Clinical Specialties</div>
+        <div class="topics-grid" id="topicsGrid">
+          <button class="topic-chip" data-prompt="What are the common causes, symptoms, and treatments for acne?">
+            <img src="{{ url_for('static', filename='icons/dermatology.png') }}" alt="" />
+            <span>Dermatology</span>
+          </button>
+          <button class="topic-chip" data-prompt="What are the warning signs and risk factors of hypertension?">
+            <img src="{{ url_for('static', filename='icons/cardiology.png') }}" alt="" />
+            <span>Cardiology</span>
+          </button>
+          <button class="topic-chip" data-prompt="What are the symptoms and causes of iron deficiency anemia?">
+            <img src="{{ url_for('static', filename='icons/hematology.png') }}" alt="" />
+            <span>Hematology</span>
+          </button>
+          <button class="topic-chip" data-prompt="What are common symptoms and management strategies for asthma?">
+            <img src="{{ url_for('static', filename='icons/pulmonology.png') }}" alt="" />
+            <span>Pulmonology</span>
+          </button>
+          <button class="topic-chip" data-prompt="What are the types and symptoms of diabetes mellitus?">
+            <img src="{{ url_for('static', filename='icons/endocrinology.png') }}" alt="" />
+            <span>Endocrinology</span>
+          </button>
+          <button class="topic-chip" data-prompt="How do antibiotics work and why is completing the full course important?">
+            <img src="{{ url_for('static', filename='icons/pill.png') }}" alt="" />
+            <span>Pharmacology</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Main Chat Workspace -->
+    <main class="workspace glass-panel">
+      <header class="workspace-header">
+        <div class="header-left">
+          <button id="toggleSidebarBtn" class="icon-btn" title="Toggle consultations sidebar" aria-label="Toggle consultations sidebar">
+            <img src="{{ url_for('static', filename='icons/sidebar.png') }}" alt="" class="ui-icon" />
+          </button>
+          <div class="session-heading">
+            <h2 id="activeSessionTitle">New Consultation</h2>
+            <div class="session-subtitle">
+              <span>Evidence-Based Clinical Reference</span>
+              <span>•</span>
+              <span id="messageCountLabel">0 messages</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <div class="glass-select-group" title="Select Medical AI Model">
+            <label for="modelSelect">Model</label>
+            <select id="modelSelect" class="glass-select" aria-label="Model selector">
+              <option value="openai/gpt-oss-20b">GPT-OSS 20B (Fast)</option>
+              <option value="openai/gpt-oss-120b">GPT-OSS 120B (Deep)</option>
+              <option value="qwen/qwen3.8-27b">Qwen 3.8 27B (Balanced)</option>
+            </select>
+          </div>
+
+          <button id="exportChatBtn" class="icon-btn" title="Export consultation (.md)" aria-label="Export consultation">
+            <img src="{{ url_for('static', filename='icons/export.png') }}" alt="" class="ui-icon" />
+          </button>
+
+          <button id="clearChatBtn" class="icon-btn" title="Clear current consultation" aria-label="Clear consultation">
+            <img src="{{ url_for('static', filename='icons/trash.png') }}" alt="" class="ui-icon" />
+          </button>
+
+          <button id="themeToggleBtn" class="icon-btn" title="Switch to Dark Mode" aria-label="Toggle theme">
+            <img id="themeIconImg" src="{{ url_for('static', filename='icons/moon.png') }}" alt="" class="ui-icon" />
+          </button>
+        </div>
+      </header>
+
+      <section id="chatViewport" class="chat-viewport" aria-live="polite">
+        <!-- Rendered dynamically by app.js -->
+      </section>
+
+      <footer class="composer-area">
+        <form id="composerForm" class="composer-form">
+          <div class="composer-box">
+            <textarea
+              id="promptInput"
+              rows="1"
+              placeholder="Ask a medical or clinical question..."
+              aria-label="Clinical question input"
+              required
+            ></textarea>
+            <button type="button" id="micBtn" class="icon-btn mic-btn" title="Voice dictation" aria-label="Voice dictation">
+              <img src="{{ url_for('static', filename='icons/microphone.png') }}" alt="" class="ui-icon" />
+            </button>
+            <button type="submit" id="sendBtn" class="send-btn" title="Send message" aria-label="Send message">
+              <img src="{{ url_for('static', filename='icons/send.png') }}" alt="" class="ui-icon-white" />
+            </button>
+          </div>
+          <div class="composer-footer">
+            <span class="disclaimer-text">
+              <img src="{{ url_for('static', filename='icons/info.png') }}" alt="" class="ui-icon ui-icon-sm" />
+              Informational medical reference only — not a substitute for professional clinical diagnosis.
+            </span>
+            <span id="charHint">Enter to send • Shift+Enter newline</span>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
 </html>
