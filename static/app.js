@@ -724,15 +724,20 @@
     el.chatViewport.appendChild(row);
     scrollToBottom();
 
-    const stageTimer = setTimeout(() => {
+    const startedAt = Date.now();
+    const intervalId = setInterval(() => {
       const stageEl = document.getElementById("thinkingStage");
-      if (stageEl) {
-        stageEl.textContent = "Synthesizing clinical answer...";
+      if (!stageEl) return;
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs >= 12) {
+        stageEl.textContent = `Waking up server & retrieving clinical context... (${secs}s)`;
+      } else if (secs >= 2) {
+        stageEl.textContent = `Synthesizing clinical answer... (${secs}s)`;
       }
-    }, 900);
+    }, 1000);
 
     return () => {
-      clearTimeout(stageTimer);
+      clearInterval(intervalId);
       const existing = document.getElementById("thinkingRow");
       if (existing) existing.remove();
     };
@@ -771,10 +776,14 @@
     el.sendBtn.disabled = true;
     const removeThinking = showThinkingIndicator();
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 75000);
+
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           msg: rawText,
           model: el.modelSelect.value,
@@ -782,7 +791,10 @@
         }),
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get("content-type") || "";
+      const data = contentType.includes("application/json")
+        ? await res.json()
+        : { error: `Unexpected server response (${res.status}). If Render just woke up, please retry.` };
       removeThinking();
 
       if (!res.ok) {
@@ -805,14 +817,19 @@
       state.selectedMessageId = botMsg.id;
     } catch (err) {
       removeThinking();
+      const friendly =
+        err.name === "AbortError"
+          ? "Request timed out after 75s (the server may be waking up from sleep). Please try sending your question again."
+          : err.message;
       session.messages.push({
         id: uid(),
         role: "assistant",
-        text: `Unable to complete request: ${err.message}`,
+        text: `Unable to complete request: ${friendly}`,
         isError: true,
         timestamp: Date.now(),
       });
     } finally {
+      clearTimeout(timeoutId);
       state.isSending = false;
       el.sendBtn.disabled = false;
       saveSessions();

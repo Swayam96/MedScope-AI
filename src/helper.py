@@ -1,6 +1,10 @@
 import os
 from typing import List
 
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 import numpy as np
 import onnxruntime as ort
 from huggingface_hub import hf_hub_download
@@ -44,8 +48,9 @@ class MiniLMOnnxEmbeddings:
         tokenizer.enable_padding()
 
         sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = 2
+        sess_opts.intra_op_num_threads = 1
         sess_opts.inter_op_num_threads = 1
+        sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         session = ort.InferenceSession(
             model_path,
             sess_options=sess_opts,
@@ -127,4 +132,5 @@ def text_split(extracted_data):
 # Load lightweight 384-d embeddings compatible with sentence-transformers/all-MiniLM-L6-v2
 def download_hugging_face_embeddings():
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     return MiniLMOnnxEmbeddings()
