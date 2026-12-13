@@ -1,10 +1,13 @@
 langchain==0.3.26
 flask==3.1.1
-sentence-transformers==4.1.0
 pypdf==5.6.1
 gunicorn
 python-dotenv==1.1.0
 langchain-pinecone==0.2.8
 langchain-groq==0.3.2
 langchain-community==0.3.26
+onnxruntime>=1.19.0
+tokenizers>=0.20.0
+huggingface-hub>=0.25.0
+numpy>=1.26.0
 -e .
