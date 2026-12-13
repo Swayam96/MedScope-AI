@@ -35,12 +35,6 @@ AVAILABLE_MODELS = [
         "tier": "Deep",
         "description": "High-capacity open-weight reasoning",
     },
-    {
-        "id": "qwen/qwen3.8-27b",
-        "label": "Qwen 3.8 27B",
-        "tier": "Balanced",
-        "description": "Balanced open-source medical synthesis",
-    },
 ]
 ALLOWED_MODEL_IDS = {m["id"] for m in AVAILABLE_MODELS}
 if DEFAULT_MODEL not in ALLOWED_MODEL_IDS:
@@ -57,92 +51,105 @@ if DEFAULT_MODEL not in ALLOWED_MODEL_IDS:
 
 _init_lock = threading.Lock()
 _embeddings = None
-_docsearch = None
-_prompt = None
-_chain_cache = {}
+_pinecone_index = None
+_groq_client = None
 
 
-def _ensure_vectorstore():
-    """Lazily import LangChain/ONNX/Pinecone and initialize after the web port is bound."""
-    global _embeddings, _docsearch, _prompt
-    if _docsearch is not None:
-        return _docsearch
+def _ensure_clients():
+    """Lazily initialize ONNX embedder, Pinecone Index, and Groq client with keep-alive."""
+    global _embeddings, _pinecone_index, _groq_client
+    if _embeddings is not None and _pinecone_index is not None and _groq_client is not None:
+        return _embeddings, _pinecone_index, _groq_client
     with _init_lock:
-        if _docsearch is None:
-            from langchain_core.prompts import ChatPromptTemplate
-            from langchain_pinecone import PineconeVectorStore
+        if _embeddings is None:
             from src.helper import download_hugging_face_embeddings
 
-            _prompt = ChatPromptTemplate.from_messages(
-                [
-                    ("system", system_prompt),
-                    ("human", "{input}"),
-                ]
-            )
-            _embeddings = download_hugging_face_embeddings()
-            _embeddings.embed_query("warmup")
-            _docsearch = PineconeVectorStore.from_existing_index(
-                index_name=index_name,
-                embedding=_embeddings,
-            )
-    return _docsearch
+            emb = download_hugging_face_embeddings()
+            warmup_vec = emb.embed_query("warmup")
+        else:
+            emb = _embeddings
+            warmup_vec = None
+
+        if _pinecone_index is None:
+            from pinecone import Pinecone
+
+            pc = Pinecone(api_key=os.environ.get("PINECONE_API_KEY"))
+            idx = pc.Index(index_name)
+            if warmup_vec is not None:
+                # Warm DNS + TLS connection pool to Pinecone
+                idx.query(vector=warmup_vec, top_k=1, include_metadata=False)
+            _pinecone_index = idx
+
+        if _groq_client is None:
+            from groq import Groq
+
+            _groq_client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+
+        _embeddings = emb
+    return _embeddings, _pinecone_index, _groq_client
 
 
-def get_rag_chain(model_name: str = DEFAULT_MODEL, top_k: int = 3):
-    """Return a cached RAG chain for the validated model and retrieval depth."""
-    docsearch = _ensure_vectorstore()
+def _background_warmup():
+    try:
+        _ensure_clients()
+    except Exception:
+        pass
+
+
+# Warm up ONNX + Pinecone + Groq asynchronously so Gunicorn/Flask binds $PORT immediately
+threading.Thread(target=_background_warmup, daemon=True).start()
+
+
+def run_rag_query(msg: str, model_name: str = DEFAULT_MODEL, top_k: int = 3):
+    """Execute direct ONNX embed -> Pinecone vector search -> Groq completion."""
+    embeddings, pc_index, groq_client = _ensure_clients()
+
     safe_model = model_name if model_name in ALLOWED_MODEL_IDS else DEFAULT_MODEL
     try:
         safe_k = max(1, min(int(top_k), 6))
     except (TypeError, ValueError):
         safe_k = 3
 
-    cache_key = (safe_model, safe_k)
-    if cache_key not in _chain_cache:
-        with _init_lock:
-            if cache_key not in _chain_cache:
-                from langchain.chains import create_retrieval_chain
-                from langchain.chains.combine_documents import create_stuff_documents_chain
-                from langchain_groq import ChatGroq
+    query_vec = embeddings.embed_query(msg)
+    search_res = pc_index.query(vector=query_vec, top_k=safe_k, include_metadata=True)
+    matches = search_res.get("matches", []) if isinstance(search_res, dict) else getattr(search_res, "matches", [])
 
-                retriever = docsearch.as_retriever(
-                    search_type="similarity",
-                    search_kwargs={"k": safe_k},
-                )
-                llm = ChatGroq(model=safe_model, temperature=0.3)
-                qa_chain = create_stuff_documents_chain(llm, _prompt)
-                _chain_cache[cache_key] = create_retrieval_chain(retriever, qa_chain)
-    return _chain_cache[cache_key], safe_model, safe_k
-
-
-def _background_warmup():
-    try:
-        get_rag_chain(DEFAULT_MODEL, 3)
-    except Exception:
-        pass
-
-
-# Warm up embeddings + Pinecone asynchronously so Gunicorn/Flask binds $PORT immediately
-threading.Thread(target=_background_warmup, daemon=True).start()
-
-
-def format_sources(context_docs):
-    """Serialize retrieved LangChain Document objects into JSON-friendly citations."""
     sources = []
-    for idx, doc in enumerate(context_docs or [], start=1):
-        meta = getattr(doc, "metadata", {}) or {}
+    context_chunks = []
+    for idx, match in enumerate(matches or [], start=1):
+        meta = (match.get("metadata") if isinstance(match, dict) else getattr(match, "metadata", None)) or {}
+        text = (meta.get("text") or "").strip()
         raw_source = meta.get("source") or "Medical Knowledge Base"
         file_name = os.path.basename(str(raw_source).replace("\\", "/"))
-        content = getattr(doc, "page_content", "") or ""
+        if text:
+            context_chunks.append(text)
         sources.append(
             {
                 "rank": idx,
                 "source": file_name,
                 "path": str(raw_source),
-                "excerpt": content.strip(),
+                "excerpt": text,
             }
         )
-    return sources
+
+    context_text = "\n\n".join(context_chunks)
+    formatted_system = system_prompt.format(context=context_text)
+
+    completion_kwargs = {
+        "model": safe_model,
+        "messages": [
+            {"role": "system", "content": formatted_system},
+            {"role": "user", "content": msg},
+        ],
+        "temperature": 0.3,
+        "max_tokens": 320,
+    }
+    if safe_model.startswith("openai/gpt-oss"):
+        completion_kwargs["reasoning_effort"] = "low"
+
+    completion = groq_client.chat.completions.create(**completion_kwargs)
+    answer = (completion.choices[0].message.content or "").strip()
+    return answer, sources, safe_model, safe_k
 
 
 @app.route("/")
@@ -152,7 +159,8 @@ def index():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "ready": _docsearch is not None}), 200
+    ready = _embeddings is not None and _pinecone_index is not None and _groq_client is not None
+    return jsonify({"status": "ok", "ready": ready}), 200
 
 
 @app.route("/favicon.ico")
@@ -166,10 +174,11 @@ def favicon():
 
 @app.route("/api/status", methods=["GET"])
 def api_status():
+    ready = _embeddings is not None and _pinecone_index is not None and _groq_client is not None
     return jsonify(
         {
             "status": "online",
-            "ready": _docsearch is not None,
+            "ready": ready,
             "index_name": index_name,
             "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
             "embedding_dimensions": 384,
@@ -192,16 +201,14 @@ def api_chat():
 
     started = time.perf_counter()
     try:
-        chain, active_model, active_k = get_rag_chain(requested_model, requested_k)
-        response = chain.invoke({"input": msg})
+        answer, sources, active_model, active_k = run_rag_query(msg, requested_model, requested_k)
     except Exception as exc:
         return jsonify({"error": f"Failed to generate response: {exc}"}), 500
     elapsed_ms = round((time.perf_counter() - started) * 1000)
 
-    sources = format_sources(response.get("context"))
     return jsonify(
         {
-            "answer": str(response.get("answer", "")).strip(),
+            "answer": answer,
             "sources": sources,
             "retrieved_count": len(sources),
             "model": active_model,
@@ -216,9 +223,7 @@ def chat():
     msg = (request.form.get("msg") or request.args.get("msg") or "").strip()
     if not msg:
         return "Please enter a valid question.", 400
-    chain, _, _ = get_rag_chain(DEFAULT_MODEL, 3)
-    response = chain.invoke({"input": msg})
-    answer = str(response["answer"])
+    answer, _, _, _ = run_rag_query(msg, DEFAULT_MODEL, 3)
     return answer
 
 

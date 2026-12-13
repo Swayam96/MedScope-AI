@@ -4,14 +4,10 @@ from typing import List
 import numpy as np
 import onnxruntime as ort
 from huggingface_hub import hf_hub_download
-from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
-from langchain_core.documents import Document
-from langchain_core.embeddings import Embeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from tokenizers import Tokenizer
 
 
-class MiniLMOnnxEmbeddings(Embeddings):
+class MiniLMOnnxEmbeddings:
     """Lightweight CPU-only ONNX embedder compatible with all-MiniLM-L6-v2 (384 dims)."""
 
     def __init__(
@@ -27,14 +23,21 @@ class MiniLMOnnxEmbeddings(Embeddings):
         self._session = None
         self._input_names = set()
 
+    @staticmethod
+    def _download_cached(repo_id: str, filename: str) -> str:
+        try:
+            return hf_hub_download(repo_id, filename, local_files_only=True)
+        except Exception:
+            return hf_hub_download(repo_id, filename)
+
     def _load(self):
         if self._session is not None:
             return
-        tok_path = hf_hub_download(self.repo_id, "tokenizer.json")
+        tok_path = self._download_cached(self.repo_id, "tokenizer.json")
         try:
-            model_path = hf_hub_download(self.repo_id, self.model_file)
+            model_path = self._download_cached(self.repo_id, self.model_file)
         except Exception:
-            model_path = hf_hub_download(self.repo_id, "onnx/model.onnx")
+            model_path = self._download_cached(self.repo_id, "onnx/model.onnx")
 
         tokenizer = Tokenizer.from_file(tok_path)
         tokenizer.enable_truncation(max_length=self.max_length)
@@ -82,8 +85,10 @@ class MiniLMOnnxEmbeddings(Embeddings):
         return self._encode([text])[0]
 
 
-# Extract Data From the PDF File
+# Extract Data From the PDF File (lazy imports so web app stays fast)
 def load_pdf_file(data):
+    from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
+
     loader = DirectoryLoader(
         data,
         glob="*.pdf",
@@ -92,12 +97,14 @@ def load_pdf_file(data):
     return loader.load()
 
 
-def filter_to_minimal_docs(docs: List[Document]) -> List[Document]:
+def filter_to_minimal_docs(docs):
     """
     Given a list of Document objects, return a new list of Document objects
     containing only 'source' in metadata and the original page_content.
     """
-    minimal_docs: List[Document] = []
+    from langchain_core.documents import Document
+
+    minimal_docs = []
     for doc in docs:
         src = doc.metadata.get("source")
         minimal_docs.append(
@@ -111,6 +118,8 @@ def filter_to_minimal_docs(docs: List[Document]) -> List[Document]:
 
 # Split the Data into Text Chunks
 def text_split(extracted_data):
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=20)
     return text_splitter.split_documents(extracted_data)
 
